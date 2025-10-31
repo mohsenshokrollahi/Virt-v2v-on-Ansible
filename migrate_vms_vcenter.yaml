@@ -1,0 +1,45 @@
+---
+- name: Migrate VMs from vCenter to destination cluster
+  hosts: conversion_host
+  become: yes
+  vars:
+    vcenter_user: "administrator@vsphere.local"
+    vcenter_pass: "YourPassword"
+    vcenter_host: "vcenter.example.com"
+    datacenter: "DatacenterName"
+    vm_list_file: "/root/vm_list.txt"   # Path to your text file
+    output_type: "libvirt"
+    output_storage: "/var/lib/libvirt/images"
+
+  tasks:
+    - name: Read VM list from file
+      ansible.builtin.slurp:
+        src: "{{ vm_list_file }}"
+      register: vm_file
+
+    - name: Parse VM names into a list
+      ansible.builtin.set_fact:
+        vm_list: "{{ vm_file['content'] | b64decode | splitlines() | reject('equalto', '') | list }}"
+
+    - name: Ensure virt-v2v and dependencies are installed
+      ansible.builtin.package:
+        name:
+          - virt-v2v
+          - libguestfs-tools
+          - qemu-kvm
+          - libvirt-client
+        state: present
+
+    - name: Convert each VM using virt-v2v
+      ansible.builtin.shell: |
+        virt-v2v -i vpx://{{ vcenter_user }}:{{ vcenter_pass }}@{{ vcenter_host }}/{{ datacenter }}/vm/{{ item }}?no_verify=1 \
+                 -o {{ output_type }} -os {{ output_storage }} --password-file /root/.vcenter_pass
+      loop: "{{ vm_list }}"
+      async: 36000      # Allow up to 10 hours per job
+      poll: 0           # Run asynchronously
+      register: migrate_results
+      ignore_errors: yes
+
+    - name: Show migration results
+      ansible.builtin.debug:
+        var: migrate_results.results
